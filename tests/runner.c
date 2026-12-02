@@ -5,6 +5,7 @@
 #include "runner.h"
 
 #define MEMMANAGE_IRQN (-12)
+#define USAGEFAULT_IRQN (-10)
 
 BAD_ITER_SECTION_EXTERN(tests,bad_test_case_t);
 
@@ -87,6 +88,21 @@ void timeout_handler()
     }
 }
 
+static void fault_advance_pc(uint32_t *stack_frame)
+{
+    uint16_t *faulting_pc = (uint16_t *)stack_frame[6];
+    
+    uint16_t op = *faulting_pc;
+    if((op & 0xF000) == 0xF000 || (op & 0xF800) == 0xE800) 
+    {
+        stack_frame[6] += 4;
+    }
+    else 
+    {
+        stack_frame[6] += 2; 
+    }
+}
+
 __attribute__((naked))
 void memmanage_isr(void)
 {
@@ -105,22 +121,37 @@ void memmanage_c(uint32_t *stack_frame) {
     if(current_testcase->memfault_func)
     {
         current_testcase->memfault_func();
-        
-        uint16_t *faulting_pc = (uint16_t *)stack_frame[6];
-        
-        uint16_t op = *faulting_pc;
-        if((op & 0xF000) == 0xF000 || (op & 0xF800) == 0xE800) 
-        {
-            stack_frame[6] += 4;
-        }
-        else 
-        {
-            stack_frame[6] += 2; 
-        }
+        fault_advance_pc(stack_frame);
     }
     else
     {
         bad_test_fail(__FILE__,__LINE__,"Memfault fired without testcase having a test func");
+    }
+}
+
+__attribute__((naked))
+void usagefault_isr(void)
+{
+    __asm__ volatile (
+                      "tst lr, #4          \n" 
+                      "ite eq              \n"
+                      "mrseq r0, msp       \n"
+                      "mrsne r0, psp       \n"
+                      "b usagefault_c      \n"
+                      );
+}
+
+__attribute__((used))
+void usagefault_c(uint32_t *stack_frame) {
+    
+    if(current_testcase->usagefault_func)
+    {
+        current_testcase->usagefault_func();
+        fault_advance_pc(stack_frame);
+    }
+    else
+    {
+        bad_test_fail(__FILE__,__LINE__,"Usagefault fired without testcase having a test func");
     }
 }
 
@@ -135,6 +166,9 @@ void runner_task(void *unused)
     
     if(irq_acquire(MEMMANAGE_IRQN) != BAD_RTOS_STATUS_OK)
         bad_test_fail(__FILE__,__LINE__,"Failed to acquire memfault irq");
+    
+    if(irq_acquire(USAGEFAULT_IRQN) != BAD_RTOS_STATUS_OK)
+        bad_test_fail(__FILE__,__LINE__,"Failed to acquire usagefault irq");
     
     BAD_ITER_SECTION_ITER_ALL(tests,bad_test_case_t,current_testcase)
     {
@@ -157,6 +191,11 @@ void runner_task(void *unused)
         {
             irq_clear(MEMMANAGE_IRQN);
             irq_enable(MEMMANAGE_IRQN);
+        }
+        if(current_testcase->usagefault_func)
+        {
+            irq_clear(USAGEFAULT_IRQN);
+            irq_enable(USAGEFAULT_IRQN);
         }
         
         if(BAD_TASK_HANDLE_GET_ERROR(task1h) != BAD_RTOS_STATUS_OK ||
@@ -182,6 +221,11 @@ void runner_task(void *unused)
         {
             irq_clear(MEMMANAGE_IRQN);
             irq_disable(MEMMANAGE_IRQN);
+        }
+        if(current_testcase->usagefault_func)
+        {
+            irq_clear(USAGEFAULT_IRQN);
+            irq_disable(USAGEFAULT_IRQN);
         }
     }
     

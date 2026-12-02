@@ -39,6 +39,7 @@ typedef struct
     void (*init_func)(void);
     void (*isr_test_func)(void);
     void (*memfault_func)(void);
+    void (*usagefault_func)(void);
     u32 num_testcases;
     const char *test_name;
 } bad_test_case_t;

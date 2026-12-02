@@ -1239,6 +1239,7 @@
 #define BAD_RTOS_USE_KHEAP      //kernel heap
 //# define KMIN_ORDER 5          //kernel heap minimal order of allocation (size = 1 << MIN_ORDER = 32)
 //# define KMAX_ORDER 12         //kernel heap maximum order of allocation (heap_size) (size = 1 << MIN_ORDER = 4096)
+# define BAD_RTOS_KHEAP_DFREE_TRAP
 #define BAD_RTOS_USE_EVENT_BARRIER
 #define BAD_RTOS_USE_MUTEX      //mutexes
 # define BAD_RTOS_MUTEX_MAX_PI_ITERS 8 //Maximum depth PI walk can reach, also affects deadlock prevention
@@ -1301,7 +1302,8 @@ typedef enum
     BAD_RTOS_STATUS_FIRED,
     BAD_RTOS_STATUS_IN_USE,
     BAD_RTOS_STATUS_DEADLOCK,
-    BAD_RTOS_STATUS_NOT_RUNNING
+    BAD_RTOS_STATUS_NOT_RUNNING,
+    BAD_RTOS_STATUS_BAD_CONFIG
 } bad_rtos_status_t;
 
 typedef enum 
@@ -1548,7 +1550,7 @@ u8 task_name##_stack[(size)] __attribute__((section(".static_stacks")));
 
 //PUBLIC API**********************************************
 //Main API
-extern void bad_rtos_start();
+extern bad_rtos_status_t bad_rtos_start();
 
 #define BAD_TASK_HANDLE_IS_VALID(handle) ({ handle.idx != 0xFFFF; })
 
@@ -2069,10 +2071,10 @@ static inline bad_link_node_t * bmap_dlist_pull_back(bad_link_node_t *list_arr,
 
 //Iter sections
 /* 
- * The section name MUST be a valid C identifier (letters, numbers, underscores).
- * 'used' prevents the compiler from discarding it if unreferenced.
- * 'aligned' prevents padding issues when iterating.
- */
+* The section name MUST be a valid C identifier (letters, numbers, underscores).
+* 'used' prevents the compiler from discarding it if unreferenced.
+* 'aligned' prevents padding issues when iterating.
+*/
 #define BAD_ITER_SECTION_MEMBER(section_name, type, var_name) \
 __attribute__((used, section(#section_name), aligned(_Alignof(type)))) \
 const type var_name
@@ -2159,7 +2161,7 @@ typedef struct
     u32* bmap;
 } bad_buddy_t;
 #define BUDDY_BITMAP_SIZE(max_order,min_order)\
-DIV_ROUND_UP(1UL << ((max_order) - (min_order)),32) // bits required = (2 ^ max_order - min_order) - 1, to get the words divide by 32 and round up
+DIV_ROUND_UP((1UL << ((max_order) - (min_order) + 1)) - 1,32) // bits required = (2 ^ max_order - min_order + 1) - 1, to get the words divide by 32 and round up
 
 #ifndef KMIN_ORDER
 #define KMIN_ORDER 5
@@ -2342,12 +2344,19 @@ static inline void __scb_set_core_interrupt_priority(bad_scb_core_interrupt_t in
     __dsb();
 }
 
-static inline void __scb_set_fpu_permission_level(bad_scb_fpu_permission_t perms)
+static inline bad_rtos_status_t __scb_set_fpu_permission_level(bad_scb_fpu_permission_t perms)
 {
+    bad_rtos_status_t ret = BAD_RTOS_STATUS_OK;
+    
     BAD_SCB->CPACR &= ~(BAD_SCB_CPACR_FPU_MASK);
     BAD_SCB->CPACR |= perms << BAD_SCB_CPACR_FPU_SHIFT;
     __dsb();
     __isb();
+    
+    if(!(BAD_SCB->CPACR & BAD_SCB_CPACR_FPU_MASK))
+        ret = BAD_RTOS_STATUS_BAD_CONFIG;
+    
+    return ret;
 } 
 
 static inline void __scb_enable_fault(bad_scb_core_interrupt_t intr)
@@ -2549,44 +2558,55 @@ static inline u32 __mpu_find_size(u32 bytes, bool round_up)
     return (order - 1) << 1;
 }
 
-static inline void __mpu_default_init()
+static inline bad_rtos_status_t __mpu_default_init()
 {
-    //ram region
-    BAD_MPU->RNR = 0;
-    BAD_MPU->RBAR = BAD_RTOS_RAM_ADDR;
-    BAD_MPU->RASR = BAD_MPU_RASR_ENABLE |
-        __mpu_find_size(BAD_RTOS_RAM_SIZE,false) |
-        BAD_MPU_TEXSCB_NORMAL_RW_ALLOCATE |
-        BAD_MPU_TEXSCB_NORMAL_SHAREABLE |
-        BAD_MPU_RASR_AP_PRIV_RW_UNPRIV_RW;
+    bad_rtos_status_t ret = BAD_RTOS_STATUS_OK; 
     
-    //flash region
-    BAD_MPU->RNR = 5;
-    BAD_MPU->RBAR = BAD_RTOS_FLASH_RO_ADDR;
-    BAD_MPU->RASR = BAD_MPU_RASR_ENABLE |
-        __mpu_find_size(BAD_RTOS_FLASH_RO_SIZE,true) |
-        BAD_MPU_TEXSCB_NORMAL_NO_ALLOCATE_WRB |
-        BAD_MPU_TEXSCB_NORMAL_SHAREABLE |
-        BAD_MPU_RASR_AP_PRIV_RO_UNPRIV_RO;
+    if(!BAD_MPU->TYPE)
+    {
+        ret = BAD_RTOS_STATUS_BAD_CONFIG;
+    }
+    else
+    {
+        //ram region
+        BAD_MPU->RNR = 0;
+        BAD_MPU->RBAR = BAD_RTOS_RAM_ADDR;
+        BAD_MPU->RASR = BAD_MPU_RASR_ENABLE |
+            __mpu_find_size(BAD_RTOS_RAM_SIZE,false) |
+            BAD_MPU_TEXSCB_NORMAL_RW_ALLOCATE |
+            BAD_MPU_TEXSCB_NORMAL_SHAREABLE |
+            BAD_MPU_RASR_AP_PRIV_RW_UNPRIV_RW;
+        
+        //flash region
+        BAD_MPU->RNR = 5;
+        BAD_MPU->RBAR = BAD_RTOS_FLASH_RO_ADDR;
+        BAD_MPU->RASR = BAD_MPU_RASR_ENABLE |
+            __mpu_find_size(BAD_RTOS_FLASH_RO_SIZE,true) |
+            BAD_MPU_TEXSCB_NORMAL_NO_ALLOCATE_WRB |
+            BAD_MPU_TEXSCB_NORMAL_SHAREABLE |
+            BAD_MPU_RASR_AP_PRIV_RO_UNPRIV_RO;
+        
+        //null adress
+        BAD_MPU->RNR = 6;
+        BAD_MPU->RBAR = BAD_RTOS_FLASH_RO_ADDR;
+        BAD_MPU->RASR = BAD_MPU_RASR_ENABLE |(0x4) << 1 |
+            BAD_MPU_TEXSCB_NORMAL_NO_ALLOCATE_WRB |
+            BAD_MPU_TEXSCB_NORMAL_SHAREABLE |
+            BAD_MPU_RASR_AP_PRIV_FAULT_UNPRIV_FAULT;
+        
+        //kernel data structures
+        BAD_MPU->RNR = 7;
+        BAD_MPU->RBAR = BAD_RTOS_RAM_ADDR;
+        BAD_MPU->RASR = __mpu_find_size((u32)__static_stacks - (u32)__kernel_bss,false)|
+            BAD_MPU_RASR_AP_PRIV_RO_UNPRIV_FAULT |
+            BAD_MPU_TEXSCB_NORMAL_RW_ALLOCATE |
+            BAD_MPU_TEXSCB_NORMAL_SHAREABLE |
+            BAD_MPU_RASR_XN;
+        
+        __mpu_enable_with_default_map();
+    }
     
-    //null adress
-    BAD_MPU->RNR = 6;
-    BAD_MPU->RBAR = BAD_RTOS_FLASH_RO_ADDR;
-    BAD_MPU->RASR = BAD_MPU_RASR_ENABLE |(0x4) << 1 |
-        BAD_MPU_TEXSCB_NORMAL_NO_ALLOCATE_WRB |
-        BAD_MPU_TEXSCB_NORMAL_SHAREABLE |
-        BAD_MPU_RASR_AP_PRIV_FAULT_UNPRIV_FAULT;
-    
-    //kernel data structures
-    BAD_MPU->RNR = 7;
-    BAD_MPU->RBAR = BAD_RTOS_RAM_ADDR;
-    BAD_MPU->RASR = __mpu_find_size((u32)__static_stacks - (u32)__kernel_bss,false)|
-        BAD_MPU_RASR_AP_PRIV_RO_UNPRIV_FAULT |
-        BAD_MPU_TEXSCB_NORMAL_RW_ALLOCATE |
-        BAD_MPU_TEXSCB_NORMAL_SHAREABLE |
-        BAD_MPU_RASR_XN;
-    
-    __mpu_enable_with_default_map();
+    return ret;
 }
 
 static inline bad_rtos_status_t __mpu_translate_settings(bad_tcb_t *tcb, const bad_task_descr_t *descr)
@@ -2864,19 +2884,17 @@ static inline u32 __arm_get_gpreg(bad_tcb_t *tcb,u32 reg_num)
 // Memory helpers
 #ifdef BAD_RTOS_USE_KHEAP
 
-static inline u32 __buddy_toggle_bmap(bad_buddy_t *cb, u8 *block, u32 order)
+static inline u32 __buddy_find_bit(bad_buddy_t *cb, u8 *block, u32 order)
 {
     u32 idx = cb->max_order - order;
     
     u32 offset_from_base = block - cb->heap;
     
-    u32 level = (1 << (idx - 1)) - 1;
-    u32 offset = offset_from_base >> (order + 1);
+    u32 level = (1 << idx) - 1;
+    u32 offset = offset_from_base >> order;
     u32 bmapidx = level + offset;
     
-    u32 ret = bmap_toggle_bit(cb->bmap, bmapidx);
-    
-    return ret;
+    return bmapidx;
 }
 
 void  __buddy_init(bad_buddy_t *cb,
@@ -2891,6 +2909,8 @@ void  __buddy_init(bad_buddy_t *cb,
     cb->heap = heap;
     cb->free_list = freelist;
     cb->bmap = bmap;
+    
+    bmap[0] = 1;
     
     for (u32 i = 0; i < max_order - min_order + 1; i++)
     {
@@ -2911,7 +2931,7 @@ static void* __buddy_alloc(bad_buddy_t *cb,u32 order)
         u32 idx = cb->max_order  - order;
         
         {
-            u32 order_mask = (1 << (idx + 1)) - 1;
+            u32 order_mask = (1UL << (idx + 1)) - 1;
             u32 masked = cb->heads_bmap & order_mask;
             
             if(!masked)
@@ -2924,8 +2944,8 @@ static void* __buddy_alloc(bad_buddy_t *cb,u32 order)
         
         u32 splited_block_size = 1UL << (cb->max_order - picked_idx - 1);
         
-        if(picked_idx)
-            __buddy_toggle_bmap(cb,block_for_split,cb->max_order - picked_idx);
+        bmap_clear_bit(cb->bmap,
+                       __buddy_find_bit(cb,block_for_split,cb->max_order - picked_idx));
         
         for(; picked_idx < idx; picked_idx++)
         {
@@ -2936,7 +2956,8 @@ static void* __buddy_alloc(bad_buddy_t *cb,u32 order)
             bmap_dlist_add_front(cb->free_list,unused_block,&cb->heads_bmap, splited_idx);
             
             u32 split_order = cb->max_order - splited_idx;
-            __buddy_toggle_bmap(cb,(u8 *)unused_block,split_order);
+            bmap_clear_bit(cb->bmap,
+                           __buddy_find_bit(cb,(u8 *)unused_block,split_order));
             
             splited_block_size >>= 1UL;
         }
@@ -2956,28 +2977,40 @@ static void __buddy_free(bad_buddy_t *cb,void *block, u32 order)
         void *curr_block = block;
         u32 idx = 0;
         
-        while((idx = cb->max_order - curr_order))
+#ifdef BAD_RTOS_KHEAP_DFREE_TRAP
+        if(bmap_test_bit(cb->bmap,__buddy_find_bit(cb,curr_block,curr_order)))
         {
-            if(__buddy_toggle_bmap(cb,curr_block,curr_order))
-                break;
-            
-            u32 offset_from_base = (u8 *)curr_block - cb->heap;
-            u32 buddy_bitmask = 1ULL << curr_order;
-            u32 buddy_offset = offset_from_base ^ buddy_bitmask;
-            u32 parent_offset = offset_from_base &(~buddy_bitmask);
-            void *buddy_addr = (void*)(cb->heap + buddy_offset);
-            void *parent_addr = (void*)(cb->heap + parent_offset); 
-            
-            bad_link_node_t *buddy = (bad_link_node_t *)buddy_addr;
-            bmap_dlist_remove(cb->free_list,buddy,&cb->heads_bmap,idx);
-            
-            curr_order++;
-            curr_block = parent_addr;
+            __asm__ volatile("udf #255":::"memory");
         }
-        
-        bad_link_node_t *final_block = (bad_link_node_t*)curr_block;
-        
-        bmap_dlist_add_front(cb->free_list,final_block,&cb->heads_bmap,idx);
+        else
+#endif
+        {
+            while((idx = cb->max_order - curr_order))
+            {
+                u32 offset_from_base = (u8 *)curr_block - cb->heap;
+                u32 buddy_bitmask = 1UL << curr_order;
+                u32 buddy_offset = offset_from_base ^ buddy_bitmask;
+                u32 parent_offset = offset_from_base &(~buddy_bitmask);
+                void *buddy_addr = (void*)(cb->heap + buddy_offset);
+                void *parent_addr = (void*)(cb->heap + parent_offset); 
+                
+                u32 buddy_bit = __buddy_find_bit(cb,buddy_addr,curr_order); 
+                if(!bmap_test_bit(cb->bmap,buddy_bit))
+                    break;
+                
+                bmap_clear_bit(cb->bmap,buddy_bit);
+                bad_link_node_t *buddy = (bad_link_node_t *)buddy_addr;
+                bmap_dlist_remove(cb->free_list,buddy,&cb->heads_bmap,idx);
+                
+                curr_order++;
+                curr_block = parent_addr;
+            }
+            
+            bad_link_node_t *final_block = (bad_link_node_t*)curr_block;
+            
+            bmap_set_bit(cb->bmap,__buddy_find_bit(cb,curr_block,curr_order));
+            bmap_dlist_add_front(cb->free_list,final_block,&cb->heads_bmap,idx);
+        }
     }
 }
 
@@ -4107,8 +4140,10 @@ BAD_RTOS_STATIC void __idle_task_init()
 // declaration for user init function
 extern bad_rtos_status_t bad_user_init();
 
-void bad_rtos_start()
+bad_rtos_status_t bad_rtos_start()
 {
+    bad_rtos_status_t ret = BAD_RTOS_STATUS_OK;
+    
     __restore_basepri(1 << (8 - BAD_RTOS_PRIO_BITS));
     __kernel_sections_init();
     __tcb_queue_slab_init();
@@ -4119,20 +4154,27 @@ void bad_rtos_start()
 #ifdef BAD_RTOS_USE_KHEAP
     __buddy_init(&kernel_buddy, kheap, kfreelist, KMIN_ORDER, KMAX_ORDER, kbitmap);
 #endif
-#ifdef BAD_RTOS_USE_MPU
-    __mpu_default_init();
-#endif
-#ifdef BAD_RTOS_USE_FPU 
-    __scb_set_fpu_permission_level(BAD_SCB_FPU_FULL_ACCESS);
+#ifdef BAD_RTOS_USE_FPU
+    if(ret == BAD_RTOS_STATUS_OK)
+        ret = __scb_set_fpu_permission_level(BAD_SCB_FPU_FULL_ACCESS);
 #endif
 #if defined(BAD_RTOS_USE_FPU) && defined(BAD_RTOS_FPU_DEFAULT_SETTINGS)
-    __fpu_init(BAD_RTOS_FPU_SETTINGS);
+    if(ret == BAD_RTOS_STATUS_OK)
+        __fpu_init(BAD_RTOS_FPU_SETTINGS);
 #endif
+#ifdef BAD_RTOS_USE_MPU
+    if(ret == BAD_RTOS_STATUS_OK)
+        ret = __mpu_default_init();
+#endif
+    if(ret == BAD_RTOS_STATUS_OK)
+        ret = bad_user_init();
     
-    if(bad_user_init() == BAD_RTOS_STATUS_OK)
+    if(ret == BAD_RTOS_STATUS_OK)
         __first_task_start();
     else
         __restore_basepri(0);
+    
+    return ret;
 }
 
 //Synchro helpers

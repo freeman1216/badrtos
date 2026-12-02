@@ -28,6 +28,7 @@ void default_isr(){
     while(1);
 }
 
+WEAK_ISR(usagefault_isr);
 WEAK_ISR(memmanage_isr);
 WEAK_ISR(isr_hardfault);
 WEAK_ISR(pendsv_isr);
@@ -207,7 +208,7 @@ const isr_addr_t ivt_table[IVT_SIZE] __attribute__((used,section(".ivt")))={
     isr_hardfault,
     memmanage_isr,
     isr_hardfault,
-    isr_hardfault,
+    usagefault_isr,
     isr_hardfault,
     0,
     0,

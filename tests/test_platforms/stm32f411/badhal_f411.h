@@ -414,14 +414,13 @@ typedef enum{
     PLLP8 = 0x40000
 } PLLP_states_t;
 
-
 #define PLLQ_SET(val)((val & 0xFU) << 24)
-
 
 #define PPRE1_SET(val)((val & 0x7)<<10)
 #define PPRE2_SET(val)((val & 0x7)<<13)
 #define PPRE1_MASK (0x7<<10)
 #define PPRE2_MASK (0x7<<13)
+
 typedef enum{
     PPRE_DIV_1 = 0x0, //actually it is not DIVided if top(2) bit is not set
     PPRE_DIV_2 = 0b100,
@@ -432,6 +431,7 @@ typedef enum{
 
 #define HPRE_SET(val)((val & 0xFU)<<4)
 #define HPRE_MASK (0xF<<4)
+
 typedef enum{
     HPRE_DIV_1 = 0x0, //actually it is not DIVided if top(15) bit is not set
     HPRE_DIV_2 = 0b1000,
@@ -479,7 +479,6 @@ typedef enum{
     RCC_APB1_I2C3   = 0x800000,
     RCC_APB1_PWR    = 0x1000000
 }RCC_APB1_peripherals_t;
-
 
 typedef enum{
     RCC_APB2_TIM1       = 0x1,
@@ -774,8 +773,6 @@ ALWAYS_STATIC void systick_disable(){
 #endif
 #endif
 
-
-
 typedef struct USART_regs_t{
     __IO uint32_t SR;
     __IO uint32_t DR;
@@ -790,7 +787,6 @@ typedef struct USART_regs_t{
 
 #define USART1      ((__IO USART_typedef_t *)USART1_BASE)
 
-
 typedef enum{
     USART_IDLEIE = 0x10,
     USART_RXNEIE = 0x20,
@@ -799,15 +795,14 @@ typedef enum{
     USART_PEIE = 0x100
 }USART_interrupt_flags_t;
 
-
 #define USART_CALCULATE_BRR(baud,clock) \
 (((uint16_t)((float)clock/(16*baud)) << 4) | \
 (uint8_t)(((((float)clock/(16*baud)) - (uint16_t)((float)clock/(16*baud)))*16) + 0.5f))
 
-
 #define USART_BRR_115200 USART_CALCULATE_BRR(115200UL,CLOCK_SPEED)
 #define USART_BRR_9600 USART_CALCULATE_BRR(9600UL,CLOCK_SPEED)
 #define USART_CR1_USART_ENABLE 0x2000
+
 typedef enum{
     USART_SR_PE     = 0x1,
     USART_SR_FE     = 0x2,
@@ -840,7 +835,6 @@ typedef enum{
     USART_MISC_DMA_RECIEVE = 0x40, 
     USART_MISC_DMA_TRANSMIT = 0x80
 }USART_misc_t;
-
 
 ALWAYS_STATIC void uart_enable_misc(__IO USART_typedef_t * USART , USART_misc_t misc){
     USART->CR3 |= misc;
